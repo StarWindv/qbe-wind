@@ -11,18 +11,20 @@
       * <@ Input Files >
       * <@ BNF Notation >
       * <@ Sigils >
+      * <@ Spacing >
   2. <@ Types >
       * <@ Simple Types >
       * <@ Subtyping >
-  3. <@ Constants >
-  4. <@ Definitions >
+  3. <@ Constants and Vals >
+  4. <@ Linkage >
+  5. <@ Definitions >
       * <@ Aggregate Types >
       * <@ Data >
       * <@ Functions >
-  5. <@ Control >
+  6. <@ Control >
       * <@ Blocks >
       * <@ Jumps >
-  6. <@ Instructions >
+  7. <@ Instructions >
       * <@ Arithmetic and Bits >
       * <@ Memory >
       * <@ Comparisons >
@@ -31,7 +33,7 @@
       * <@ Call >
       * <@ Variadic >
       * <@ Phi >
-  7. <@ Instructions Index >
+  8. <@ Instructions Index >
 
 - 1. Basic Concepts
 -------------------
@@ -40,8 +42,8 @@ The intermediate language (IL) is a higher-level language
 than the machine's assembly language.  It smoothes most
 of the irregularities of the underlying hardware and
 allows an infinite number of temporaries to be used.
-This higher abstraction level allows frontend programmers
-to focus on language design issues.
+This higher abstraction level lets frontend programmers
+focus on language design issues.
 
 ~ Input Files
 ~~~~~~~~~~~~~
@@ -62,7 +64,7 @@ a # character and finish with the end of the line.
     # Define the string constant.
     data $str = { b "hello world", b 0 }
 
-    function w $main() {
+    export function w $main() {
     @start
             # Call the puts function with $str as argument.
             %r =w call $puts(l $str)
@@ -81,8 +83,9 @@ below using BNF syntax.  The different BNF constructs used
 are listed below.
 
   * Keywords are enclosed between quotes;
-  * `... | ...` expresses disjunctions;
-  * `[ ... ]` marks some syntax as optional;
+  * `... | ...` expresses alternatives;
+  * `( ... )` groups syntax;
+  * `[ ... ]` marks the nested syntax as optional;
   * `( ... ),` designates a comma-separated list of the
     enclosed syntax;
   * `...*` and `...+` are used for arbitrary and
@@ -104,6 +107,19 @@ scope and nature of identifiers.
 In this BNF syntax, we use `?IDENT` to designate an identifier
 starting with the sigil `?`.
 
+~ Spacing
+~~~~~~~~~
+
+    `bnf
+    NL := '\n'+
+
+Individual tokens in IL files must be separated by one or
+more spacing characters.  Both spaces and tabs are recognized
+as spacing characters.  In data and type definitions, newlines
+may also be used as spaces to prevent overly long lines.  When
+exactly one of two consecutive tokens is a symbol (for example
+`,` or `=` or `{`), spacing may be omitted.
+
 - 2. Types
 ----------
 
@@ -111,8 +127,8 @@ starting with the sigil `?`.
 ~~~~~~~~~~~~~~
 
     `bnf
-    BASETY := 'w' | 'l' | 's' | 'd'  # Base types
-    EXTTY  := BASETY    | 'b' | 'h'  # Extended types
+    BASETY := 'w' | 'l' | 's' | 'd' # Base types
+    EXTTY  := BASETY | 'b' | 'h'    # Extended types
 
 The IL makes minimal use of types.  By design, the types
 used are restricted to what is necessary for unambiguous
@@ -126,16 +142,16 @@ and `d` (double), they stand respectively for 32-bit and
 There are no pointer types available; pointers are typed
 by an integer type sufficiently wide to represent all memory
 addresses (e.g., `l` on 64-bit architectures).  Temporaries
-in the IL can only have a basic type.
+in the IL can only have a base type.
 
 Extended types contain base types plus `b` (byte) and `h`
 (half word), respectively for 8-bit and 16-bit integers.
 They are used in <@ Aggregate Types> and <@ Data> definitions.
 
 For C interfacing, the IL also provides user-defined aggregate
-types.  The syntax used to designate them is `:foo`.  Details
-about their definition are given in the <@ Aggregate Types >
-section.
+types as well as signed and unsigned variants of the sub-word
+extended types.  Read more about these types in the
+<@ Aggregate Types > and <@ Functions > sections.
 
 ~ Subtyping
 ~~~~~~~~~~~
@@ -152,8 +168,8 @@ The rationale is that a word can be signed or unsigned, so
 extending it to a long could be done in two ways, either
 by zero-extension, or by sign-extension.
 
-- 3. Constants
---------------
+- 3. Constants and Vals
+-----------------------
 
     `bnf
     CONST :=
@@ -162,10 +178,21 @@ by zero-extension, or by sign-extension.
       | 'd_' FP       # Double-precision float
       | $IDENT        # Global symbol
 
-Throughout the IL, constants are specified with a unified
-syntax and semantics.  Constants are immediates, meaning
-that they can be used directly in instructions; there is
-no need for a "load constant" instruction.
+    DYNCONST :=
+        CONST
+      | 'thread' $IDENT          # Thread-local symbol
+      | 'extern' $IDENT          # Extern symbol (GOT)
+      | 'extern' 'thread' $IDENT # Extern thread-local (initial-exec)
+
+    VAL :=
+        DYNCONST
+      | %IDENT
+
+Constants come in two kinds: compile-time constants and
+dynamic constants.  Dynamic constants include compile-time
+constants and other symbol variants that are only known at
+program-load time or execution time.  Consequently, dynamic
+constants can only occur in function bodies.
 
 The representation of integers is two's complement.
 Floating-point numbers are represented using the
@@ -196,7 +223,75 @@ Global symbols can also be used directly as constants;
 they will be resolved and turned into actual numeric
 constants by the linker.
 
-- 4. Definitions
+When the `thread` keyword prefixes a symbol name, the
+symbol's numeric value is resolved at runtime in the
+thread-local storage.
+
+When the `extern` keyword prefixes a symbol name, the
+symbol is accessed indirectly through a table edited
+by the dynamic linker (e.g., GOT/PLT).  This enables
+PIE/PIC code generation.  When `extern` is combined
+with `thread`, the symbol is accessed using the
+initial-exec TLS model, suitable for thread-local
+variables defined in shared objects available at
+startup time (i.e., not loaded through dlopen).
+
+Vals are used as arguments in regular, phi, and jump
+instructions within function definitions.  They are
+either constants or function-scope temporaries.
+
+- 4. Linkage
+------------
+
+    `bnf
+    LINKAGE :=
+        'export' [NL]
+      | 'thread' [NL]
+      | 'section' SECNAME [NL]
+      | 'section' SECNAME SECFLAGS [NL]
+
+    SECNAME  := '"' .... '"'
+    SECFLAGS := '"' .... '"'
+
+Function and data definitions (see below) can specify
+linkage information to be passed to the assembler and
+eventually to the linker.
+
+The `export` linkage flag marks the defined item as
+visible outside the current file's scope.  If absent,
+the symbol can only be referred to locally.  Functions
+compiled by QBE and called from C need to be exported.
+
+The `thread` linkage flag can only qualify data
+definitions.  It mandates that the object defined is
+stored in thread-local storage.  Each time a runtime
+thread starts, the supporting platform runtime is in
+charge of making a new copy of the object for the
+fresh thread.  Objects in thread-local storage must
+be accessed using the `thread $IDENT` syntax, as
+specified in the <@ Constants and Vals > section.
+
+A `section` flag can be specified to tell the linker to
+put the defined item in a certain section.  The use of
+the section flag is platform dependent and we refer the
+user to the documentation of their assembler and linker
+for relevant information.
+
+    section ".init_array"
+    data $.init.f = { l $f }
+
+The section flag can be used to add function pointers to
+a global initialization list, as depicted above.  Note
+that some platforms provide a BSS section that can be
+used to minimize the footprint of uniformly zeroed data.
+When this section is available, QBE will automatically
+make use of it and no section flag is required.
+
+The section and export linkage flags should each appear
+at most once in a definition.  If multiple occurrences
+are present, QBE is free to use any.
+
+- 5. Definitions
 ----------------
 
 Definitions are the essential components of an IL file.
@@ -205,7 +300,7 @@ data, and functions.  Aggregate types are never exported
 and do not compile to any code.  Data and function
 definitions have file scope and are mutually recursive
 (even across IL files).  Their visibility can be controlled
-using the `export` keyword.
+using linkage flags.
 
 ~ Aggregate Types
 ~~~~~~~~~~~~~~~~~
@@ -215,16 +310,26 @@ using the `export` keyword.
         # Regular type
         'type' :IDENT '=' ['align' NUMBER]
         '{'
-            ( EXTTY [NUMBER] ),
+            ( SUBTY [NUMBER] ),
+        '}'
+      | # Union type
+        'type' :IDENT '=' ['align' NUMBER]
+        '{'
+            (
+                '{'
+                    ( SUBTY [NUMBER] ),
+                '}'
+            )+
         '}'
       | # Opaque type
         'type' :IDENT '=' 'align' NUMBER '{' NUMBER '}'
 
+    SUBTY := EXTTY | :IDENT
+
 Aggregate type definitions start with the `type` keyword.
 They have file scope, but types must be defined before being
 referenced.  The inner structure of a type is expressed by a
-comma-separated list of <@ Simple Types> enclosed in curly
-braces.
+comma-separated list of types enclosed in curly braces.
 
     type :fourfloats = { s, s, d, d }
 
@@ -241,6 +346,15 @@ explicitly specified by the programmer.
 
     type :cryptovector = align 16 { w 4 }
 
+Union types allow the same chunk of memory to be used with
+different layouts.  They are defined by enclosing multiple
+regular aggregate type bodies in a pair of curly braces.
+Size and alignment of union types are set to the maximum size
+and alignment of each variation or, in the case of alignment,
+can be explicitly specified.
+
+    type :un9 = { { b } { s } }
+
 Opaque types are used when the inner structure of an
 aggregate cannot be specified; the alignment for opaque
 types is mandatory.  They are defined simply by enclosing
@@ -253,7 +367,8 @@ their size between curly braces.
 
     `bnf
     DATADEF :=
-        ['export'] 'data' $IDENT '='
+        LINKAGE*
+	'data' $IDENT '=' ['align' NUMBER]
         '{'
             ( EXTTY DATAITEM+
             | 'z'   NUMBER ),
@@ -265,8 +380,9 @@ their size between curly braces.
       |  CONST               # Constant
 
 Data definitions express objects that will be emitted in the
-compiled file.  They can be local to the file or exported
-with global visibility to the whole program.
+compiled file.  Their visibility and location in the compiled
+artifact are controlled with linkage flags described in the
+<@ Linkage > section.
 
 They define a global identifier (starting with the sigil
 `$`), that will contain a pointer to the object specified
@@ -310,9 +426,10 @@ Here are various examples of data definitions.
 
     `bnf
     FUNCDEF :=
-        ['export'] 'function' [ABITY] $IDENT '(' (PARAM), ')'
-        '{'
-           BLOCK+
+        LINKAGE*
+	'function' [ABITY] $IDENT '(' (PARAM), ')' [NL]
+        '{' NL
+            BLOCK+
         '}'
 
     PARAM :=
@@ -320,7 +437,8 @@ Here are various examples of data definitions.
       | 'env' %IDENT  # Environment parameter (first)
       | '...'         # Variadic marker (last)
 
-    ABITY := BASETY | :IDENT
+    SUBWTY := 'sb' | 'ub' | 'sh' | 'uh'  # Sub-word types
+    ABITY  := BASETY | SUBWTY | :IDENT
 
 Function definitions contain the actual code to emit in
 the compiled file.  They define a global symbol that
@@ -330,9 +448,9 @@ can be used in `call` instructions or stored in memory.
 The type given right before the function name is the
 return type of the function.  All return values of this
 function must have this return type.  If the return
-type is missing, the function cannot return any value.
+type is missing, the function must not return any value.
 
-The parameter list is a comma separated list of
+The parameter list is a comma separated list of distinct
 temporary names prefixed by types.  The types are used
 to correctly implement C compatibility.  When an argument
 has an aggregate type, a pointer to the aggregate is passed
@@ -347,6 +465,26 @@ member of the struct.
             %val =w loadw %p
             ret %val
     }
+
+If a function accepts or returns values that are smaller
+than a word, such as `signed char` or `unsigned short` in C,
+one of the sub-word type must be used.  The sub-word types
+`sb`, `ub`, `sh`, and `uh` stand, respectively, for signed
+and unsigned 8-bit values, and signed and unsigned 16-bit
+values.  Parameters associated with a sub-word type of bit
+width N only have their N least significant bits set and
+have base type `w`.  For example, the function
+
+    function w $addbyte(w %a, sb %b) {
+    @start
+            %bw =w extsb %b
+            %val =w add %a, %bw
+            ret %val
+    }
+
+needs to sign-extend its second argument before the
+addition.  Dually, return values with sub-word types do
+not need to be sign or zero extended.
 
 If the parameter list ends with `...`, the function is
 a variadic function: it can accept a variable number of
@@ -378,12 +516,12 @@ there is no need for function declarations: a function
 can be referenced before its definition.
 Similarly, functions from other modules can be used
 without previous declaration.  All the type information
-is provided in the call instructions.
+necessary to compile a call is in the instruction itself. 
 
 The syntax and semantics for the body of functions
 are described in the <@ Control > section.
 
-- 5. Control
+- 6. Control
 ------------
 
 The IL represents programs as textual transcriptions of
@@ -396,25 +534,25 @@ connected using jump instructions.
 
     `bnf
     BLOCK :=
-        @IDENT    # Block label
-        PHI*      # Phi instructions
-        INST*     # Regular instructions
-        JUMP      # Jump or return
+        @IDENT NL     # Block label
+        ( PHI NL )*   # Phi instructions
+        ( INST NL )*  # Regular instructions
+        JUMP NL       # Jump or return
 
 All blocks have a name that is specified by a label at
 their beginning.  Then follows a sequence of instructions
 that have "fall-through" flow.  Finally one jump terminates
 the block.  The jump can either transfer control to another
-block of the same function or return; they are described
+block of the same function or return; jumps are described
 further below.
 
 The first block in a function must not be the target of
-any jump in the program.  If this is really needed,
-the frontend could insert an empty prelude block
+any jump in the program.  If a jump to the function start
+is needed, the frontend must insert an empty prelude block
 at the beginning of the function.
 
 When one block jumps to the next block in the IL file,
-it is not necessary to give the jump instruction, it
+it is not necessary to write the jump instruction, it
 will be automatically added by the parser.  For example
 the start block in the example below jumps directly
 to the loop block.
@@ -437,6 +575,7 @@ to the loop block.
         'jmp' @IDENT               # Unconditional
       | 'jnz' VAL, @IDENT, @IDENT  # Conditional
       | 'ret' [VAL]                # Return
+      | 'hlt'                      # Termination
 
 A jump instruction ends every block and transfers the
 control to another program location.  The target of
@@ -464,7 +603,15 @@ the following list.
     prototype.  If the function prototype does not specify
     a return type, no return value can be used.
 
-- 6. Instructions
+ 4. Program termination.
+
+    Terminates the execution of the program with a
+    target-dependent error.  This instruction can be used
+    when it is expected that the execution never reaches
+    the end of the block it closes; for example, after
+    having called a function such as `exit()`.
+
+- 7. Instructions
 -----------------
 
 Instructions are the smallest piece of code in the IL, they
@@ -523,6 +670,7 @@ return type used is long, the argument must be of type double.
 ~~~~~~~~~~~~~~~~~~~~~
 
   * `add`, `sub`, `div`, `mul` -- `T(T,T)`
+  * `neg` -- `T(T)`
   * `udiv`, `rem`, `urem` -- `I(I,I)`
   * `or`, `xor`, `and` -- `I(I,I)`
   * `sar`, `shr`, `shl` -- `I(I,ww)`
@@ -601,6 +749,26 @@ towards zero.
     `loadsw` to make explicit that the extension mechanism
     used is irrelevant.
 
+  * Blits.
+
+      * `blit` -- `(m,m,w)`
+
+    The blit instruction copies in-memory data from its
+    first address argument to its second address argument.
+    The third argument is the number of bytes to copy.  The
+    source and destination spans are required to be either
+    non-overlapping, or fully overlapping (source address
+    identical to the destination address).  The byte count
+    argument must be a nonnegative numeric constant; it
+    cannot be a temporary.
+
+    One blit instruction may generate a number of
+    instructions proportional to its byte count argument,
+    consequently, it is recommended to keep this argument
+    relatively small.  If large copies are necessary, it is
+    preferable that frontends generate calls to a supporting
+    `memcpy` function.
+
   * Stack allocation.
 
       * `alloc4` -- `m(l)`
@@ -619,7 +787,7 @@ towards zero.
     temporaries can be used directly instead, because
     it is illegal to take the address of a variable.
 
-The following example makes use some of the memory
+The following example makes use of some of the memory
 instructions.  Pointers are stored in long temporaries.
 
     %A0 =l alloc4 8      # stack allocate an array A of 2 words
@@ -682,11 +850,11 @@ returns 1 when the first argument is smaller than the second one.
 ~ Conversions
 ~~~~~~~~~~~~~
 
-Conversion operations allow to change the representation of
-a value, possibly modifying it if the target type cannot hold
-the value of the source type.  Conversions can extend the
-precision of a temporary (e.g., from signed 8-bit to 32-bit),
-or convert a floating point into an integer and vice versa.
+Conversion operations change the representation of a value,
+possibly modifying it if the target type cannot hold the value
+of the source type.  Conversions can extend the precision of a
+temporary (e.g., from signed 8-bit to 32-bit), or convert a
+floating point into an integer and vice versa.
 
   * `extsw`, `extuw` -- `l(w)`
   * `extsh`, `extuh` -- `I(ww)`
@@ -694,30 +862,34 @@ or convert a floating point into an integer and vice versa.
   * `exts` -- `d(s)`
   * `truncd` -- `s(d)`
   * `stosi` -- `I(ss)`
+  * `stoui` -- `I(ss)`
   * `dtosi` -- `I(dd)`
+  * `dtoui` -- `I(dd)`
   * `swtof` -- `F(ww)`
+  * `uwtof` -- `F(ww)`
   * `sltof` -- `F(ll)`
+  * `ultof` -- `F(ll)`
 
 Extending the precision of a temporary is done using the
 `ext` family of instructions.  Because QBE types do not
-precise the signedness (like in LLVM), extension instructions
+specify the signedness (like in LLVM), extension instructions
 exist to sign-extend and zero-extend a value.  For example,
-`extsb` takes a word argument and sign-extend the 8
+`extsb` takes a word argument and sign-extends the 8
 least-significant bits to a full word or long, depending on
 the return type.
 
-The instructions `exts` and `truncd` are provided to change
-the precision of a floating point value.  When the double
-argument of `truncd` cannot be represented as a
-single-precision floating point, it is truncated towards
-zero.
+The instructions `exts` (extend single) and `truncd` (truncate
+double) are provided to change the precision of a floating
+point value.  When the double argument of `truncd` cannot
+be represented as a single-precision floating point, it is
+truncated towards zero.
 
-Converting between signed integers and floating points is
-done using `stosi` (single to signed integer), `dtosi`
-(double to signed integer), `swtof` (signed word to float),
-and `sltof` (signed long to float).  These instructions
-only handle signed integers, conversion to and from
-unsigned types are not yet supported.
+Converting between signed integers and floating points is done
+using `stosi` (single to signed integer), `stoui` (single to
+unsigned integer, `dtosi` (double to signed integer), `dtoui`
+(double to unsigned integer), `swtof` (signed word to float),
+`uwtof` (unsigned word to float), `sltof` (signed long to
+float) and `ultof` (unsigned long to float).
 
 Because of <@ Subtyping >, there is no need to have an
 instruction to lower the precision of an integer temporary.
@@ -748,11 +920,12 @@ single-precision floating point number `%f` into `%rs`.
     CALL := [%IDENT '=' ABITY] 'call' VAL '(' (ARG), ')'
 
     ARG :=
-        ABITY %IDENT  # Regular argument
-      | 'env' VAL     # Environment argument (first)
-      | '...'         # Variadic marker (last)
+        ABITY VAL  # Regular argument
+      | 'env' VAL  # Environment argument (first)
+      | '...'      # Variadic marker
 
-    ABITY := BASETY | :IDENT
+    SUBWTY := 'sb' | 'ub' | 'sh' | 'uh'  # Sub-word types
+    ABITY  := BASETY | SUBWTY | :IDENT
 
 The call instruction is special in several ways.  It is not
 a three-address instruction and requires the type of all
@@ -767,6 +940,14 @@ a pointer to a memory location holding the value.  This is
 because aggregate types are not first-class citizens of
 the IL.
 
+Sub-word types are used for arguments and return values
+of width less than a word.  Details on these types are
+presented in the <@ Functions > section.  Arguments with
+sub-word types need not be sign or zero extended according
+to their type.  Calls with a sub-word return type define
+a temporary of base type `w` with its most significant bits
+unspecified.
+
 Unless the called function does not return a value, a
 return temporary must be specified, even if it is never
 used afterwards.
@@ -777,8 +958,8 @@ integer.  If the called function does not expect an environment
 parameter, it will be safely discarded.  See the <@ Functions >
 section for more information about environment parameters.
 
-When the called function is variadic, the last argument
-must be `...`.
+When the called function is variadic, there must be a `...`
+marker separating the named and variadic arguments.
 
 ~ Variadic
 ~~~~~~~~~~
@@ -806,7 +987,9 @@ is possible to conservatively use the maximum size and
 alignment required by all the targets.
 
     type :valist = align 8 { 24 }  # For amd64_sysv
+    type :valist = align 8 { 8 }   # For amd64_win
     type :valist = align 8 { 32 }  # For arm64
+    type :valist = align 8 { 8 }   # For rv64
 
 The following example defines a variadic function adding
 its first three arguments.
@@ -897,7 +1080,7 @@ assumes that if a variable is defined by a phi it respects
 all the SSA invariants.  So it is critical to not use phi
 instructions unless you know exactly what you are doing.
 
-- 7. Instructions Index
+- 8. Instructions Index
 -----------------------
 
   * <@ Arithmetic and Bits >:
@@ -906,6 +1089,7 @@ instructions unless you know exactly what you are doing.
       * `and`
       * `div`
       * `mul`
+      * `neg`
       * `or`
       * `rem`
       * `sar`
@@ -921,6 +1105,7 @@ instructions unless you know exactly what you are doing.
       * `alloc16`
       * `alloc4`
       * `alloc8`
+      * `blit`
       * `loadd`
       * `loadl`
       * `loads`
@@ -980,6 +1165,7 @@ instructions unless you know exactly what you are doing.
   * <@ Conversions >:
 
       * `dtosi`
+      * `dtoui`
       * `exts`
       * `extsb`
       * `extsh`
@@ -988,8 +1174,11 @@ instructions unless you know exactly what you are doing.
       * `extuh`
       * `extuw`
       * `sltof`
+      * `ultof`
       * `stosi`
+      * `stoui`
       * `swtof`
+      * `uwtof`
       * `truncd`
 
   * <@ Cast and Copy > :
@@ -1012,6 +1201,7 @@ instructions unless you know exactly what you are doing.
 
   * <@ Jumps >:
 
+      * `hlt`
       * `jmp`
       * `jnz`
       * `ret`

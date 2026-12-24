@@ -1,50 +1,55 @@
-BIN = qbe
+.POSIX:
+.SUFFIXES: .o .c
 
-V = @
-OBJDIR = obj
+PREFIX = /usr/local
+BINDIR = $(PREFIX)/bin
 
-SRC      = main.c util.c parse.c cfg.c mem.c ssa.c alias.c load.c copy.c \
-           fold.c live.c spill.c rega.c gas.c
-AMD64SRC = amd64/targ.c amd64/sysv.c amd64/isel.c amd64/emit.c
-ARM64SRC = arm64/targ.c arm64/abi.c arm64/isel.c arm64/emit.c
-SRCALL   = $(SRC) $(AMD64SRC) $(ARM64SRC)
+COMMOBJ  = main.o util.o parse.o abi.o cfg.o mem.o ssa.o alias.o load.o \
+           copy.o fold.o gvn.o gcm.o simpl.o ifopt.o live.o spill.o rega.o \
+           emit.o
+AMD64OBJ = amd64/targ.o amd64/sysv.o amd64/isel.o amd64/emit.o amd64/winabi.o
+ARM64OBJ = arm64/targ.o arm64/abi.o arm64/isel.o arm64/emit.o
+RV64OBJ  = rv64/targ.o rv64/abi.o rv64/isel.o rv64/emit.o
+WINDOBJ  = wind/targ.o wind/abi.o wind/isel.o wind/emit.o wind/emitdat.o wind/emitfin.o
+OBJ      = $(COMMOBJ) $(AMD64OBJ) $(ARM64OBJ) $(RV64OBJ) $(WINDOBJ)
 
-AMD64OBJ = $(AMD64SRC:%.c=$(OBJDIR)/%.o)
-ARM64OBJ = $(ARM64SRC:%.c=$(OBJDIR)/%.o)
-OBJ      = $(SRC:%.c=$(OBJDIR)/%.o) $(AMD64OBJ) $(ARM64OBJ)
+SRCALL   = $(OBJ:.o=.c)
 
-CFLAGS += -Wall -fPIC -Wextra -std=c99 -g -pedantic
+CC       = cc
+CFLAGS   = -std=c99 -g -Wall -Wextra -Wpedantic
 
-$(OBJDIR)/$(BIN): $(OBJ) $(OBJDIR)/timestamp
-	@test -z "$(V)" || echo "ld $@"
-	$(V)$(CC) $(LDFLAGS) $(OBJ) -o $@
+qbe: $(OBJ)
+	$(CC) $(LDFLAGS) $(OBJ) -o $@
 
-$(OBJDIR)/%.o: %.c $(OBJDIR)/timestamp
-	@test -z "$(V)" || echo "cc $<"
-	$(V)$(CC) $(CFLAGS) -c $< -o $@
-
-$(OBJDIR)/timestamp:
-	@mkdir -p $(OBJDIR)
-	@mkdir -p $(OBJDIR)/amd64
-	@mkdir -p $(OBJDIR)/arm64
-	@touch $@
+.c.o:
+	$(CC) $(CFLAGS) -c $< -o $@
 
 $(OBJ): all.h ops.h
 $(AMD64OBJ): amd64/all.h
 $(ARM64OBJ): arm64/all.h
-obj/main.o: config.h
+$(RV64OBJ): rv64/all.h
+$(WINDOBJ): wind/all.h
+main.o: config.h
 
 config.h:
 	@case `uname` in                               \
 	*Darwin*)                                      \
-		echo "#define Defasm Gasmacho";        \
-		echo "#define Deftgt T_amd64_sysv";    \
+		case `uname -m` in                     \
+		*arm64*)                               \
+			echo "#define Deftgt T_arm64_apple";\
+			;;                             \
+		*)                                     \
+			echo "#define Deftgt T_amd64_apple";\
+			;;                             \
+		esac                                   \
 		;;                                     \
 	*)                                             \
-		echo "#define Defasm Gaself";          \
 		case `uname -m` in                     \
-		*aarch64*)                             \
-			echo "$define Deftgt T_arm64"; \
+		*aarch64*|*arm64*)                     \
+			echo "#define Deftgt T_arm64"; \
+			;;                             \
+		*riscv64*)                             \
+			echo "#define Deftgt T_rv64";  \
 			;;                             \
 		*)                                     \
 			echo "#define Deftgt T_amd64_sysv";\
@@ -53,24 +58,33 @@ config.h:
 		;;                                     \
 	esac > $@
 
-install: $(OBJDIR)/$(BIN)
-	mkdir -p "$(DESTDIR)/$(PREFIX)/bin/"
-	cp $< "$(DESTDIR)/$(PREFIX)/bin/"
+install: qbe
+	mkdir -p "$(DESTDIR)$(BINDIR)"
+	install -m755 qbe "$(DESTDIR)$(BINDIR)/qbe"
 
 uninstall:
-	rm -f "$(DESTDIR)/$(PREFIX)/bin/$(BIN)"
+	rm -f "$(DESTDIR)$(BINDIR)/qbe"
 
 clean:
-	rm -fr $(OBJDIR)
+	rm -f *.o */*.o qbe
 
 clean-gen: clean
 	rm -f config.h
 
-check: $(OBJDIR)/$(BIN)
+check: qbe
 	tools/test.sh all
 
-check-arm64: $(OBJDIR)/$(BIN)
+check-x86_64: qbe
+	TARGET=x86_64 tools/test.sh all
+
+check-arm64: qbe
 	TARGET=arm64 tools/test.sh all
+
+check-rv64: qbe
+	TARGET=rv64 tools/test.sh all
+
+check-amd64_win: qbe
+	TARGET=amd64_win tools/test.sh all
 
 src:
 	@echo $(SRCALL)
@@ -85,4 +99,7 @@ src:
 		}" < $$F;                          \
 	done
 
-.PHONY: clean clean-gen check check-arm64 src 80 install uninstall
+wc:
+	@wc -l $(SRCALL)
+
+.PHONY: clean clean-gen check check-arm64 check-rv64 check-amd64_win src 80 wc install uninstall

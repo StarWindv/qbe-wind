@@ -27,7 +27,7 @@ bset(Ref r, Blk *b, int *nlv, Tmp *tmp)
 		return;
 	bsset(b->gen, r.val);
 	if (!bshas(b->in, r.val)) {
-		nlv[KBASE(tmp[r.val].cls)]++;
+		nlv[regclass(tmp[r.val].cls)]++;
 		bsset(b->in, r.val);
 	}
 }
@@ -71,11 +71,10 @@ Again:
 		b->out->t[0] |= T.rglob;
 		bscopy(b->in, b->out);
 		for (t=0; bsiter(b->in, &t); t++)
-			nlv[KBASE(f->tmp[t].cls)]++;
+			nlv[regclass(f->tmp[t].cls)]++;
 		if (rtype(b->jmp.arg) == RCall) {
 			assert((int)bscount(b->in) == T.nrglob &&
-				nlv[0] == T.nrglob &&
-				nlv[1] == 0);
+				b->in->t[0] == T.rglob);
 			b->in->t[0] |= T.retregs(b->jmp.arg, nlv);
 		} else
 			bset(b->jmp.arg, b, nlv, f->tmp);
@@ -103,8 +102,8 @@ Again:
 			if (!req(i->to, R)) {
 				assert(rtype(i->to) == RTmp);
 				t = i->to.val;
-				if (bshas(b->in, i->to.val))
-					nlv[KBASE(f->tmp[t].cls)]--;
+				if (bshas(b->in, t))
+					nlv[regclass(f->tmp[t].cls)]--;
 				bsset(b->gen, t);
 				bsclr(b->in, t);
 			}
