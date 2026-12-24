@@ -1,7 +1,13 @@
 #include "all.h"
-#include "config.h"
 #include <ctype.h>
 #include <getopt.h>
+
+/* Default target for this fork. Override at build time with
+ * -DDeftgt=T_amd64_sysv, -DDeftgt=T_amd64_win, etc.
+ */
+#ifndef Deftgt
+#define Deftgt T_wind
+#endif
 
 Target T;
 
