@@ -188,11 +188,29 @@ helper_call(ISeq *s, Fn *fn, char *name, Ref dst, int rescls,
 	c.sym.id = intern(name);
 	target = newcon(&c, fn);
 	cty = (req(dst, R) ? 0 : 1) | ((nargs & 15) << 4);
-	for (i = 0; i < nargs; i++)
-		S(s, Ocopy, acls[i], TMP(RNR1 + i), args[i], R);
+	for (i = 0; i < nargs; i++) {
+		if (acls[i] == Kw) {
+			/* The Wind C ABI passes words sign-extended. */
+			Ref t;
+
+			t = newtmp("isel", Kl, fn);
+			S(s, Oextsw, Kl, t, args[i], R);
+			S(s, Ocopy, Kl, TMP(RNR1 + i), t, R);
+		} else
+			S(s, Ocopy, acls[i], TMP(RNR1 + i), args[i], R);
+	}
 	S(s, Ocall, 0, R, target, CALL(cty));
-	if (!req(dst, R))
-		S(s, Ocopy, rescls, dst, TMP(RNR1), R);
+	if (!req(dst, R)) {
+		if (rescls == Kw) {
+			/* Restore the zero-extended QBE word form. */
+			Ref rv;
+
+			rv = newtmp("isel", Kw, fn);
+			S(s, Ocopy, Kw, rv, TMP(RNR1), R);
+			S(s, Oand, Kw, dst, rv, getcon(0xffffffffLL, fn));
+		} else
+			S(s, Ocopy, rescls, dst, TMP(RNR1), R);
+	}
 	fn->leaf = 0;
 	return dst;
 }

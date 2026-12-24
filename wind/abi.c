@@ -24,6 +24,7 @@ struct Class {
 	Typ *type;
 	int reg;
 	int cls;
+	Ref ext; /* sign-extended Kl copy for word call arguments */
 	uint64_t size;
 	uint64_t align;
 	uint64_t off;
@@ -149,6 +150,7 @@ argsclass(Ins *i0, Ins *i1, Class *carg, int retptr, int allstk, Fn *fn)
 		c->type = 0;
 		c->reg = -1;
 		c->cls = Kl;
+		c->ext = R;
 		c->size = 8;
 		c->align = 8;
 		c->off = 0;
@@ -214,7 +216,24 @@ selret(Blk *b, Fn *fn)
 		cty = 0;
 	} else {
 		k = j - Jretw;
-		emit(Ocopy, k, TMP(RNR1), r, R);
+		if (k == Kw) {
+			/* QBE word temporaries are kept zero-extended,
+			 * while the Wind C ABI sign-extends word values
+			 * in registers. */
+			Ref t, x;
+			int copy;
+
+			t = newtmp("abi", Kl, fn);
+			x = r;
+			copy = rtype(r) != RTmp || fn->tmp[r.val].cls != Kw;
+			if (copy)
+				x = newtmp("abi", Kw, fn);
+			emit(Ocopy, Kl, TMP(RNR1), t, R);
+			emit(Oextsw, Kl, t, x, R);
+			if (copy)
+				emit(Ocopy, Kw, x, r, R);
+		} else
+			emit(Ocopy, k, TMP(RNR1), r, R);
 		cty = 1;
 	}
 
@@ -285,6 +304,10 @@ selcall(Fn *fn, Ins *i0, Ins *i1, Insl **ilp)
 	} else if (!req(i1->to, R)) {
 		retn = 1;
 	}
+	/* Word arguments are sign-extended on the Wind ABI boundary. */
+	for (i = i0, c = ca; i < i1; i++, c++)
+		if (i->op == Oarg && c->cls == Kw)
+			c->ext = newtmp("abi", Kl, fn);
 	/* Every call is followed by a copy from RNR1, including the dummy
 	 * copy used when there is no scalar result.  Mark RNR1 as a return
 	 * register so liveness, spill and rega treat the call as defining it.
@@ -302,9 +325,19 @@ selcall(Fn *fn, Ins *i0, Ins *i1, Insl **ilp)
 	 */
 	if (stk)
 		emit(Osalloc, Kl, R, getcon(-(int64_t)stk, fn), R);
-	if (retn)
-		emit(Ocopy, i1->cls, i1->to, TMP(RNR1), R);
-	else
+	if (retn) {
+		if (i1->cls == Kw) {
+			/* Callees may return sign-extended words; restore
+			 * the zero-extended canonical QBE word form. */
+			Ref rv;
+
+			rv = newtmp("abi", Kw, fn);
+			emit(Oand, Kw, i1->to, rv,
+				getcon(0xffffffffLL, fn));
+			emit(Ocopy, Kw, rv, TMP(RNR1), R);
+		} else
+			emit(Ocopy, i1->cls, i1->to, TMP(RNR1), R);
+	} else
 		/* spill & rega expect calls to be followed by a copy
 		 * from a return register, even when the result is unused */
 		emit(Ocopy, Kw, R, TMP(RNR1), R);
@@ -321,8 +354,14 @@ selcall(Fn *fn, Ins *i0, Ins *i1, Insl **ilp)
 			emit(Ocopy, Kl, TMP(RMR), i->arg[0], R);
 			break;
 		case Oarg:
-			if ((c->class & Cstk) == 0)
-				emit(Ocopy, c->cls, TMP(c->reg), i->arg[0], R);
+			if ((c->class & Cstk) == 0) {
+				if (!req(c->ext, R))
+					emit(Ocopy, Kl, TMP(c->reg),
+						c->ext, R);
+				else
+					emit(Ocopy, c->cls, TMP(c->reg),
+						i->arg[0], R);
+			}
 			break;
 		case Oargc:
 			die("unreachable");
@@ -339,7 +378,8 @@ selcall(Fn *fn, Ins *i0, Ins *i1, Insl **ilp)
 			continue;
 		off = c->off;
 		r = newtmp("abi", Kl, fn);
-		emit(Ostorel, Kl, R, i->arg[0], r);
+		emit(Ostorel, Kl, R,
+			req(c->ext, R) ? i->arg[0] : c->ext, r);
 		emit(Oadd, Kl, r, base, getcon(off, fn));
 	}
 
@@ -348,6 +388,10 @@ selcall(Fn *fn, Ins *i0, Ins *i1, Insl **ilp)
 
 	for (; blits; blits = blits->link)
 		emiti(blits->i);
+
+	for (i = i0, c = ca; i < i1; i++, c++)
+		if (!req(c->ext, R))
+			emit(Oextsw, Kl, c->ext, i->arg[0], R);
 }
 
 static Params
@@ -385,6 +429,18 @@ selpar(Fn *fn, Ins *i0, Ins *i1)
 				emit(Oload, Kl, i->to, SLOT(negslot(c->off)), R);
 			else
 				emit(Ocopy, Kl, i->to, TMP(c->reg), R);
+		} else if (c->cls == Kw) {
+			/* Normalize incoming sign-extended word arguments
+			 * to the zero-extended QBE word representation. */
+			Ref t;
+
+			t = newtmp("abi", Kw, fn);
+			emit(Oand, Kw, i->to, t, getcon(0xffffffffLL, fn));
+			if (c->class & Cstk)
+				emit(Oload, Kw, t,
+					SLOT(negslot(c->off)), R);
+			else
+				emit(Ocopy, Kw, t, TMP(c->reg), R);
 		} else {
 			if (c->class & Cstk)
 				emit(Oload, c->cls, i->to,
