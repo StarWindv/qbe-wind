@@ -285,7 +285,11 @@ selcall(Fn *fn, Ins *i0, Ins *i1, Insl **ilp)
 	} else if (!req(i1->to, R)) {
 		retn = 1;
 	}
-	cty = (cty & ~3) | retn;
+	/* Every call is followed by a copy from RNR1, including the dummy
+	 * copy used when there is no scalar result.  Mark RNR1 as a return
+	 * register so liveness, spill and rega treat the call as defining it.
+	 */
+	cty = (cty & ~3) | 1;
 
 	target = i1->arg[0];
 	base = R;
